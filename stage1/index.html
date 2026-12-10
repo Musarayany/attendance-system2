@@ -509,7 +509,7 @@
     <!-- ==================== شاشة تسجيل الدخول ==================== -->
     <div id="loginPage" class="login-box">
         <h1 style="text-align:center; font-size:1.5rem;">🏛️ قسم الفيزياء</h1>
-        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — المرحلة الأولى — V45.62.0 فرز المواد وتقارير الفترات</h3>
+        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — المرحلة الأولى — V45.63.0 فرز المواد وتقارير الفترات</h3>
         <label>اسم المستخدم</label>
         <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" autocomplete="username">
         <label>كلمة المرور</label>
@@ -1672,7 +1672,7 @@
         const INITIAL_CLOUD_READ_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
         let attendanceReadScope = null;
-        const APP_VERSION = '45.62.0-recent-leaves-stage1-cloudflare';
+        const APP_VERSION = '45.63.0-removal-permission-stage1-cloudflare';
         window.getAttendanceBuildVersion = () => APP_VERSION;
         const inFlightFirebaseChanges = new Map();
         const SCHEMA_VERSION = 15;
@@ -5663,6 +5663,13 @@
             };
         }
 
+        // صلاحية الإزالة تتجاوز مهلة الـ48 ساعة وقفل المحاضرة فقط، ولإزالة غياب موجود فقط.
+        function absenceRemovalOverride(studentId,subject,context){
+            if(context?.absenceRemovalGrant!==true||state.currentUser?.role!=='professor')return false;
+            if(!subject||!subjectBelongsToCurrentProfessor(subject)||!getActiveAbsenceRemovalPermission())return false;
+            const prior=findAttendanceForSession(studentId,subject.id,context.date,context.sessionTime);
+            return !!prior && Number(prior.hours||0)>0;
+        }
         function validateAttendanceWriteIntegrity(studentId, subject, context) {
             const student=state.students.find(st=>String(st.id)===String(studentId));
             if(!student)return {ok:false,reason:'الطالب غير موجود في قاعدة الطلبة.'};
@@ -5672,14 +5679,16 @@
             if(state.currentUser?.role==='professor' && leaveForAttendance(studentId,subject,context))return {ok:false,reason:'إجازة معتمدة من رئيس القسم لهذه المحاضرة؛ تعديل حالة الطالب ممنوع.'};
             if(!subject||!state.subjects.some(s=>String(s.id)===String(subject.id)))return {ok:false,reason:'المادة غير موجودة.'};
             if(!isValidAttendanceDate(context?.date)||!normalizeSessionTime(context?.sessionTime))return {ok:false,reason:'تاريخ المحاضرة أو وقتها غير صالح.'};
-            if(state.currentUser?.role==='professor' && String(context.date)<getLocalDateISO()){
+            const removalOverride=absenceRemovalOverride(studentId,subject,context);
+            if(context?.absenceRemovalGrant===true && !removalOverride)return {ok:false,reason:'صلاحية إزالة الغيابات غير مفعّلة أو انتهت مدتها، أو لا يوجد غياب لإزالته.'};
+            if(state.currentUser?.role==='professor' && String(context.date)<getLocalDateISO() && !removalOverride){
                 const groupName=context?.groupName||professorGroupNameForStudent(student,subject);
                 const withinNormal48h=professorHas48hAttendanceAccess(subject,groupName,context.date,context.sessionTime);
                 const historicalPermission=hasHistoricalAttendanceCreatePermission(subject,context.date,state.currentUser.id);
                 if(!withinNormal48h && !historicalPermission)
                     return {ok:false,reason:'انتهت مهلة الـ48 ساعة لهذا التاريخ، ولا يوجد إذن فعال من رئيس القسم للتسجيل أو التعديل.'};
             }
-            if(isProfessorLectureEffectivelyLocked(subject,{...context,groupName:context?.groupName||professorGroupNameForStudent(student,subject)}))return {ok:false,reason:'المحاضرة مقفلة بعد انتهاء المهلة ولا يوجد إذن فعال من رئيس القسم.'};
+            if(!removalOverride && isProfessorLectureEffectivelyLocked(subject,{...context,groupName:context?.groupName||professorGroupNameForStudent(student,subject)}))return {ok:false,reason:'المحاضرة مقفلة بعد انتهاء المهلة ولا يوجد إذن فعال من رئيس القسم.'};
             if(state.currentUser?.role==='admin' && context?.adminHistoricalExisting===true){
                 const prior=findAttendanceForSession(studentId,subject.id,context.date,context.sessionTime);
                 if(prior && String(prior.lectureGroup||'')===String(context.groupName||'') && (!context.subjectId||String(context.subjectId)===String(subject.id)))return {ok:true};
@@ -5688,7 +5697,7 @@
             if(!studentMatchesSubject(student,subject))return {ok:false,reason:'الطالب لا ينتمي إلى المرحلة/الشعبة/المجموعة الخاصة بهذه المادة.'};
 
             const prior=findAttendanceForSession(studentId,subject.id,context.date,context.sessionTime);
-            if(prior && isProfessorLectureEffectivelyLocked(subject,{...prior,groupName:prior.lectureGroup||professorGroupNameForStudent(student,subject)}))return {ok:false,reason:'سجل الطالب الأصلي مقفل بعد انتهاء المهلة ولا يوجد إذن فعال من رئيس القسم.'};
+            if(prior && !removalOverride && isProfessorLectureEffectivelyLocked(subject,{...prior,groupName:prior.lectureGroup||professorGroupNameForStudent(student,subject)}))return {ok:false,reason:'سجل الطالب الأصلي مقفل بعد انتهاء المهلة ولا يوجد إذن فعال من رئيس القسم.'};
             const expectedGroup=normalizeGroupName(professorGroupNameForStudent(student,subject),'');
             const contextGroup=normalizeGroupName(context?.groupName||'','');
             if(contextGroup && expectedGroup && contextGroup!==expectedGroup)
@@ -5742,6 +5751,7 @@
         function upsertAttendanceState(studentId, subject, context, hours, excused, source='professor-panel') {
             const movedUrl = movedStageUrlForSubject(subject);
             if (movedUrl) throw new Error('غيابات هذه المرحلة انتقلت إلى البرنامج الجديد: ' + movedUrl);
+            if (context?.absenceRemovalGrant===true && (Number(hours)!==0 || Number(excused)!==0)) throw new Error('صلاحية الإزالة لا تسمح إلا بإزالة الغياب.');
             const integrity=validateAttendanceWriteIntegrity(studentId,subject,context);
             if(!integrity.ok) throw new Error('منع النظام تسجيل حالة غير آمنة: '+integrity.reason);
             const canonicalTarget=attendanceCanonicalId(studentId,subject.id,context.date,context.sessionTime);
@@ -8247,6 +8257,8 @@
         let leaveWindowStart = '';
         function desiredLeaveWindowStart(){
             if(state.currentUser?.role==='admin')return '';
+            // V45.63: صلاحية إزالة الغيابات تشمل أي تاريخ؛ نحتاج كل الإجازات للتحقق منها طوال مدة الصلاحية.
+            try{ if(getActiveAbsenceRemovalPermission())return ''; }catch(e){}
             const d=new Date(getLocalDateISO()+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-LEAVE_WINDOW_DAYS);
             let start=d.toISOString().slice(0,10);
             const me=String(state.currentUser?.id||'');
@@ -9191,7 +9203,7 @@
                             <span style="font-size:10px; color:#718096; margin-right:4px;">(${subjects.length} مواد)</span>
                             <span style="font-size:10px; color:#4a5568;">${(Array.isArray(p.levels)&&p.levels.length?p.levels:[p.level]).filter(Boolean).map(getLevelName).join('، ')||'-'}</span>
                             <div style="font-size:10px; color:#4a5568;">${escapeHtml(subjectsNames)}</div>
-                            <div class="prof-contact-status"><span class="prof-status-chip ${contact.phoneNormalized?'ok':'warn'}">📱 ${escapeHtml(contact.phone||'لا يوجد رقم')}</span><span class="prof-status-chip ${pwd.hasPassword?'ok':'warn'}">🔑 ${pwd.hasPassword?'كلمة مرور معيّنة':'غير معيّنة'}</span></div>
+                            <div class="prof-contact-status">${absenceRemovalPermissionChip(p.id)}<span class="prof-status-chip ${contact.phoneNormalized?'ok':'warn'}">📱 ${escapeHtml(contact.phone||'لا يوجد رقم')}</span><span class="prof-status-chip ${pwd.hasPassword?'ok':'warn'}">🔑 ${pwd.hasPassword?'كلمة مرور معيّنة':'غير معيّنة'}</span></div>
                             <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:4px;">
                                 <input type="tel" id="profPhone_${p.id}" value="${escapeHtml(contact.phone||'')}" placeholder="رقم واتساب" style="width:155px;padding:4px 7px;font-size:10px;">
                                 <label style="display:flex;gap:4px;align-items:center;font-size:10px;font-weight:normal;margin:0;"><input type="checkbox" id="profOpt_${p.id}" ${contact.whatsappOptIn?'checked':''} style="width:auto;"> موافق على التذكيرات</label>
@@ -9200,6 +9212,7 @@
                             ${renderProfessorSchedulePanel(p,{open:false})}
                         </div>
                         <div style="display:flex;gap:4px;align-items:center;">
+                            <button onclick="manageAbsenceRemovalPermission('${p.id}')" class="btn-sm ${absenceRemovalPermissionActive(getAbsenceRemovalPermissionFor(p.id))?'btn-success':'btn-info'}" style="min-width:25px;padding:1px 5px;font-size:10px;">🧹 إزالة الغيابات</button>
                             <button onclick="setProfessorPassword('${p.id}')" class="btn-sm btn-warning" style="min-width:25px;padding:1px 5px;font-size:10px;">${getProfessorUnifiedPassword(p).hasPassword?'🔑 تغيير كلمة المرور':'🔑 تعيين كلمة مرور'}</button>
                             <button onclick="deleteProfessorFull('${p.id}')" class="btn-sm btn-danger" style="min-width:25px; padding:1px 4px; font-size:10px;">🗑️</button>
                         </div>
@@ -11453,6 +11466,83 @@
 
 
 
+        // V45.63: صلاحية مؤقتة يمنحها رئيس القسم لأستاذ محدد لإزالة الغيابات (تحويلها إلى حضور) في مواده،
+        // لأي تاريخ سابق، وتنتهي تلقائياً في وقت يحدده رئيس القسم. لا تسمح بإضافة غياب ولا بتغيير العذر،
+        // ولا تتجاوز الإجازات المعتمدة. الوقت يقارن بوقت خادم Firebase لا بساعة الجهاز.
+        function absenceRemovalPermissionId(professorId){
+            return 'absenceRemovalPermission__'+String(professorId||'').replace(/[^A-Za-z0-9_-]/g,'_');
+        }
+        function currentProfessorIdSet(){
+            if(state.currentUser?.role!=='professor')return new Set();
+            const direct=state.professors.find(p=>String(p.id)===String(state.currentUser.id));
+            const alias=state.professors.find(p=>(p.aliasProfessorIds||[]).map(String).includes(String(state.currentUser.id)));
+            const professor=chooseCanonicalProfessor(getProfessorIdentityCluster(direct||alias))||direct||alias;
+            const ids=professor?professorIdentityIdSet(professor):new Set();
+            ids.add(String(state.currentUser.id||''));
+            return ids;
+        }
+        function getAbsenceRemovalPermissionFor(professorId){
+            const id=absenceRemovalPermissionId(professorId);
+            return (state.appSettings||[]).find(x=>x&&x.id===id&&x.kind==='absenceRemovalPermission')||null;
+        }
+        function absenceRemovalPermissionActive(rec){
+            return !!rec && rec.enabled===true && Number(rec.expiresAt)>serverNow();
+        }
+        function getActiveAbsenceRemovalPermission(){
+            const ids=currentProfessorIdSet();
+            if(!ids.size)return null;
+            return (state.appSettings||[]).find(x=>x&&x.kind==='absenceRemovalPermission'&&ids.has(String(x.professorId||''))&&absenceRemovalPermissionActive(x))||null;
+        }
+        function formatBaghdadDateTime(ms){
+            return new Date(Number(ms)||0).toLocaleString('ar-IQ',{timeZone:'Asia/Baghdad',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+        }
+        function absenceRemovalPermissionChip(professorId){
+            const rec=getAbsenceRemovalPermissionFor(professorId);
+            if(!absenceRemovalPermissionActive(rec))return '';
+            return `<span class="prof-status-chip ok">🧹 إزالة الغيابات مفعّلة حتى ${escapeHtml(formatBaghdadDateTime(rec.expiresAt))}</span>`;
+        }
+        async function saveAbsenceRemovalPermission(rec,auditAction,auditDetails,okMessage){
+            state.appSettings=(state.appSettings||[]).filter(x=>String(x?.id||'')!==rec.id); state.appSettings.push(rec);
+            recordAudit(auditAction,auditDetails);
+            const localSaved=await persistLocalState('absence-removal-permission',true);
+            const cloudSaved=await pushToFirebase({silent:true});
+            const exactCheck=await verifyFirebaseRecordExact('appSettings',rec);
+            renderAll();
+            if(exactCheck.ok){alert(okMessage);return true;}
+            const detail=exactCheck.reason==='missing-record'?'سجل الصلاحية غير موجود في Firebase.'
+                :exactCheck.reason==='different-record'?'سجل الصلاحية في Firebase لا يطابق الحالة الحالية.'
+                :exactCheck.reason==='read-error'?String(exactCheck.error?.message||exactCheck.error||'تعذر التحقق المباشر')
+                :!cloudSaved?'المزامنة العامة لم تؤكد الكتابة.':'تعذر التأكيد.';
+            alert(localSaved?`⚠️ حُفظ التغيير محلياً، لكنه غير مؤكد على Firebase بعد.\nالسبب: ${detail}\nلن يصل إلى جهاز الأستاذ حتى يُؤكَّد.`:`⛔ تعذر حفظ التغيير محلياً وسحابياً.\nالسبب: ${detail}`);
+            return false;
+        }
+        async function manageAbsenceRemovalPermission(professorId){
+            if(!requireAppRole('admin'))return false;
+            const professor=(state.professors||[]).find(p=>String(p.id)===String(professorId));
+            if(!professor){alert('الأستاذ غير موجود.');return false;}
+            const existing=getAbsenceRemovalPermissionFor(professor.id);
+            const now=serverNow();
+            if(absenceRemovalPermissionActive(existing)){
+                const keep=confirm(`للأستاذ «${professor.name}» صلاحية إزالة الغيابات حتى ${formatBaghdadDateTime(existing.expiresAt)}.\n\nموافق = تعديل المدة\nإلغاء = سحب الصلاحية الآن`);
+                if(!keep){
+                    const rec={...existing,enabled:false,revokedAt:now,updatedAt:now,revokedById:String(state.currentUser?.id||'admin')};
+                    return saveAbsenceRemovalPermission(rec,'سحب صلاحية إزالة الغيابات',{professorId:professor.id,professor:professor.name},
+                        '✅ سُحبت صلاحية إزالة الغيابات من الأستاذ، وتم التحقق في Firebase.');
+                }
+            }
+            const answer=prompt(`صلاحية إزالة الغيابات للأستاذ «${professor.name}»\n\nتسمح له بإزالة أي غياب مسجّل في مواده (بأي تاريخ سابق) وتحويله إلى حضور، ولا تسمح بإضافة غياب.\n\nأدخل مدة الصلاحية بالساعات:\n24 = يوم واحد، 48 = يومان، 72 = ثلاثة أيام، 168 = أسبوع`,'24');
+            if(answer===null)return false;
+            const hours=Number(String(answer).trim().replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+            if(!Number.isFinite(hours)||hours<1||hours>720){alert('❌ أدخل عدداً من الساعات بين 1 و 720 (30 يوماً).');return false;}
+            const expiresAt=now+Math.round(hours*3600000);
+            const rec={...(existing||{}),id:absenceRemovalPermissionId(professor.id),kind:'absenceRemovalPermission',professorId:String(professor.id),
+                enabled:true,grantedAt:now,expiresAt,hours,updatedAt:now,
+                grantedById:String(state.currentUser?.id||'admin'),grantedByName:sanitizeText(state.currentUser?.name||'رئيس القسم',120)};
+            delete rec.revokedAt; delete rec.revokedById;
+            return saveAbsenceRemovalPermission(rec,'منح صلاحية إزالة الغيابات',{professorId:professor.id,professor:professor.name,hours,expiresAt},
+                `✅ مُنحت صلاحية إزالة الغيابات للأستاذ «${professor.name}» حتى ${formatBaghdadDateTime(expiresAt)}، وتم التحقق في Firebase.\nتنتهي تلقائياً بعد هذا الوقت.`);
+        }
+
         // V45: إذن مستقل لإنشاء حضور/غياب بتاريخ قديم. لا يمنح تلقائياً للأستاذ.
         function historicalAttendancePermissionId(subjectId,professorId){
             const clean=v=>String(v||'').replace(/[^A-Za-z0-9_-]/g,'_');
@@ -12850,7 +12940,8 @@
                 return;
             }
 
-            let html=`<div style="font-size:10px;color:#64748b;margin-bottom:5px;">${rows.length} طالب — مرتب أبجدياً. زر «التواريخ» يعرض غيابات الطالب في هذه المادة.</div>
+            const removalPerm=getActiveAbsenceRemovalPermission();
+            let html=(removalPerm?`<div style="background:#ecfdf5;border:1px solid #10b981;border-radius:8px;padding:6px 8px;margin-bottom:6px;font-size:11px;font-weight:800;color:#065f46;">🧹 لديك صلاحية من رئيس القسم لإزالة الغيابات حتى ${escapeHtml(formatBaghdadDateTime(removalPerm.expiresAt))}. افتح «التواريخ» لأي طالب واضغط ✖ بجانب الغياب لإزالته.</div>`:'')+`<div style="font-size:10px;color:#64748b;margin-bottom:5px;">${rows.length} طالب — مرتب أبجدياً. زر «التواريخ» يعرض غيابات الطالب في هذه المادة.</div>
             <div class="table-wrapper"><table>
                 <tr><th>#</th><th>الطالب</th><th>الشعبة / العملي</th><th>مرات الغياب</th><th>ساعات الغياب</th><th>بدون عذر</th><th>النسبة (بدون عذر)</th><th>الحالة التراكمية</th><th>التفاصيل</th></tr>`;
 
@@ -12874,7 +12965,7 @@
                 <tr id="profAbsDates_${safeId}" style="display:none;">
                     <td colspan="9" style="background:#f8fafc;padding:8px;">
                         <div style="font-weight:900;margin-bottom:5px;">📅 تواريخ غياب ${escapeHtml(r.name)}</div>
-                        ${dates.length?`<div style="display:flex;gap:5px;flex-wrap:wrap;">${dates.map(d=>`<span class="badge ${d.excused?'bg-green':'bg-red'}" style="padding:5px 7px;">${escapeHtml(d.date)} · ${escapeHtml(d.time)} · ${d.hours}س ${d.excused?'بعذر':'بدون عذر'}</span>`).join('')}</div>`:'<span style="color:#64748b;">لا توجد غيابات.</span>'}
+                        ${dates.length?`<div style="display:flex;gap:5px;flex-wrap:wrap;">${dates.map(d=>`<span class="badge ${d.excused?'bg-green':'bg-red'}" style="padding:5px 7px;">${escapeHtml(d.date)} · ${escapeHtml(d.time)} · ${d.hours}س ${d.excused?'بعذر':'بدون عذر'}${removalPerm&&normalizeSessionTime(d.time)?` <button type="button" class="btn-sm btn-danger absence-remove-grant-btn" title="إزالة هذا الغياب" style="min-width:0;padding:0 5px;font-size:10px;margin-right:4px;" onclick="removeAbsenceWithGrant(decodeURIComponent('${encodeURIComponent(String(r.id))}'),decodeURIComponent('${encodeURIComponent(String(subjectId))}'),'${escapeHtml(d.date)}','${escapeHtml(d.time)}')">✖</button>`:''}</span>`).join('')}</div>`:'<span style="color:#64748b;">لا توجد غيابات.</span>'}
                     </td>
                 </tr>`;
             });
@@ -12883,6 +12974,35 @@
 
             // renderProfessorAttendance may be called from other UI updates; preserve what the professor typed.
             if(searchInput && searchInput.value!==searchValue)searchInput.value=searchValue;
+        }
+
+        // V45.63: إزالة غياب محدد بصلاحية مؤقتة من رئيس القسم (أي تاريخ سابق).
+        async function removeAbsenceWithGrant(studentId, subjectId, date, sessionTime) {
+            const sub=state.subjects.find(s=>String(s.id)===String(subjectId));
+            if(!sub||!subjectBelongsToCurrentProfessor(sub)){alert('غير مسموح لهذا الحساب بإزالة غياب هذه المادة.');return false;}
+            const perm=getActiveAbsenceRemovalPermission();
+            if(!perm){alert('صلاحية إزالة الغيابات غير مفعّلة أو انتهت مدتها. راجع رئيس القسم.');renderProfessorAttendance(sub.id);return false;}
+            const student=state.students.find(st=>String(st.id)===String(studentId));
+            if(!student||!studentMatchesSubject(student,sub)){alert('الطالب غير موجود ضمن هذه المادة.');return false;}
+            const time=normalizeSessionTime(sessionTime);
+            if(!isValidAttendanceDate(date)||!time){alert('هذا سجل قديم بلا وقت محاضرة؛ لا يمكن إزالته من هنا.');return false;}
+            const absent=findAttendanceRecordsForSession(student.id,sub.id,date,time).filter(r=>Number(r.hours||0)>0);
+            if(!absent.length){showAttendanceToast('لا يوجد غياب مسجل لهذا الطالب في هذه المحاضرة.','warning');return false;}
+            if(!confirm(`إزالة غياب الطالب «${student.name}» في مادة «${sub.name}»\nالمحاضرة: ${date} الساعة ${time}؟\n\nسيُثبَّت حاضراً لهذه المحاضرة فقط.`))return false;
+            const context={ok:true,code:'absence-removal-grant',date,sessionTime:time,sessionKey:attendanceSessionKey(time),groupName:professorGroupNameForStudent(student,sub),subjectId:String(sub.id),professorId:String(sub.professorId||''),absenceRemovalGrant:true};
+            let result;
+            try{result=upsertAttendanceState(student.id,sub,context,0,0,'remove-absence-by-grant');}
+            catch(err){alert(err.message||'تعذرت إزالة الغياب.');return false;}
+            const verified=findAttendanceForSession(student.id,sub.id,date,time);
+            if(!verified||Number(verified.hours)!==0){showAttendanceToast(`⚠️ لم تثبت إزالة غياب ${student.name}.`,'error');return false;}
+            recordAudit('إزالة غياب بصلاحية مؤقتة من رئيس القسم',{attendanceId:verified.id,duplicatesRemoved:result?.duplicateCount||0,studentId:student.id,student:student.name,subjectId:sub.id,subject:sub.name,date,sessionTime:time,permissionId:perm.id,permissionExpiresAt:perm.expiresAt,newState:'present'});
+            const localPromise=persistAttendanceMutation('remove-absence-by-grant');
+            updateProfessorStudentAttendanceRow(student.id);
+            renderProfessorAttendance(sub.id);
+            renderProfessorSubmissionStatus(sub);
+            showAttendanceToast(`✅ أُزيل غياب ${student.name} (${date} ${time})`);
+            localPromise.catch(err=>{console.error(err);showAttendanceToast('⚠️ تعذر تحديث التخزين المحلي بعد الإزالة.','error');});
+            return true;
         }
 
         async function removeCurrentSessionAbsence(studentId) {
