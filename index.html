@@ -509,7 +509,7 @@
     <!-- ==================== شاشة تسجيل الدخول ==================== -->
     <div id="loginPage" class="login-box">
         <h1 style="text-align:center; font-size:1.5rem;">🏛️ قسم الفيزياء</h1>
-        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — V45.64.0 فرز المواد وتقارير الفترات</h3>
+        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — V45.65.0 فرز المواد وتقارير الفترات</h3>
         <label>اسم المستخدم</label>
         <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" autocomplete="username">
         <label>كلمة المرور</label>
@@ -727,7 +727,7 @@
                             <option value="unexcused">المادة (11) — فصل المعذر عن غير المعذر</option>
                         </select>
                     </div>
-                    <div><label>أسابيع مقررات بولونيا</label><input type="number" id="bolognaTeachingWeeks" min="1" max="52" value="15"></div>
+                    <div style="display:none"><label>أسابيع مقررات بولونيا (لم تعد مستعملة)</label><input type="number" id="bolognaTeachingWeeks" min="1" max="52" value="15"></div>
                     <div><label>أسابيع المقررات السنوية</label><input type="number" id="annualTeachingWeeks" min="1" max="52" value="30"></div>
                 </div>
                 <button onclick="saveAbsencePolicySettings()" class="btn-success btn-sm" style="margin-top:7px;">💾 حفظ السياسة وإعادة حساب الساعات</button>
@@ -887,7 +887,7 @@
                         <div>
                             <label>المرحلة</label>
                             <select id="newProfLevel">
-                                <option value="1">المرحلة الأولى (بولونيا)</option>
+                                <option value="1">المرحلة الأولى</option>
                                 <option value="2">المرحلة الثانية (سنوي)</option>
                                 <option value="3">المرحلة الثالثة (سنوي)</option>
                                 <option value="4">المرحلة الرابعة (سنوي)</option>
@@ -908,7 +908,7 @@
                         <div>
                             <label>المرحلة</label>
                             <select id="newSubjectLevel">
-                                <option value="1">المرحلة الأولى (بولونيا)</option>
+                                <option value="1">المرحلة الأولى</option>
                                 <option value="2">المرحلة الثانية (سنوي)</option>
                                 <option value="3">المرحلة الثالثة (سنوي)</option>
                                 <option value="4">المرحلة الرابعة (سنوي)</option>
@@ -1224,7 +1224,7 @@
         const INITIAL_CLOUD_READ_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
         let attendanceReadScope = null;
-        const APP_VERSION = '45.64.0-lecture-rosters';
+        const APP_VERSION = '45.65.0-annual-system';
         window.getAttendanceBuildVersion = () => APP_VERSION;
         const inFlightFirebaseChanges = new Map();
         const SCHEMA_VERSION = 15;
@@ -4501,7 +4501,8 @@
             return names[n] || `المرحلة ${n}`;
         }
 
-        function getLevelSystem(level) { return Number(level) === 1 ? 'بولونيا' : 'سنوي'; }
+        // V45.65: أُلغي نظام بولونيا؛ كل المراحل بالنظام السنوي.
+        function getLevelSystem(level) { return 'سنوي'; }
 
         function getLevelIcon(level) { const icons = { 1: '🟦', 2: '🟩', 3: '🟧', 4: '🟪' }; return icons[Number(level)] || '📚'; }
 
@@ -4521,7 +4522,7 @@
 
         function getDefaultTeachingWeeks(level) {
             const policy = getAbsencePolicy();
-            return Number(level) === 1 ? policy.bolognaWeeks : policy.annualWeeks;
+            return policy.annualWeeks; // V45.65: كل المراحل سنوية
         }
 
         function getSubjectTeachingWeeks(subject) {
@@ -5889,7 +5890,7 @@
             basis.value = 'unexcused';
             bologna.value = policy.bolognaWeeks;
             annual.value = policy.annualWeeks;
-            status.textContent = `الحالة تعتمد على: ${absencePolicyLabel()} — غير المعذر: 5% / 7.5% / 10% / >10% — الإجازات (بعذر): لا تدخل في نسبة الرسوب — بولونيا ${policy.bolognaWeeks} أسبوعاً — السنوي ${policy.annualWeeks} أسبوعاً.`;
+            status.textContent = `الحالة تعتمد على: ${absencePolicyLabel()} — غير المعذر: 5% / 7.5% / 10% / >10% — الإجازات (بعذر): لا تدخل في نسبة الرسوب — النظام السنوي لكل المراحل: ${policy.annualWeeks} أسبوعاً.`;
         }
 
         function refreshAutomaticSubjectHours() {
@@ -8705,7 +8706,7 @@
             if (!name) { alert('يرجى إدخال اسم المادة'); return; }
             if (!Number.isFinite(hours) || hours < 0.5 || hours > 20 || Math.round(hours*2)!==hours*2) { alert('أدخل ساعات المادة بقيمة مثل 1 أو 1.5 أو 2 أو 3.'); return; }
             if (!professorId) { alert('يرجى اختيار أستاذ مسؤول للمادة'); return; }
-            const systemType = level === 1 ? 'بولونيا' : 'سنوي';
+            const systemType = 'سنوي';
             const id = makeId('s');
             const totalWeeks = getDefaultTeachingWeeks(level);
             state.subjects.push({ id, name, english: name, professorId, level, systemType, groupType: type, hoursPerWeek: hours, hoursManual: true,
@@ -8911,7 +8912,7 @@
                 }
             }
             if (!subjectData) { alert('لم يتم العثور على المادة في المنهج'); return; }
-            const systemType = currentManagementLevel === 1 ? 'بولونيا' : 'سنوي';
+            const systemType = 'سنوي';
             const id = makeId('s');
             const totalWeeks = getDefaultTeachingWeeks(currentManagementLevel);
             state.subjects.push({ id, name: subjectData.name, english: subjectData.english || '', professorId,
@@ -10436,13 +10437,13 @@
                     const hours=Math.max(0.5,Number(item.hoursPerWeek)||1);
                     const automaticWeeks=getDefaultTeachingWeeks(level);
                     if(!sub){
-                        sub={id:sourceId,name:sanitizeText(item.name,160),english:sanitizeText(item.name,160),professorId:resolvedProfessorId,level,systemType:level===1?'بولونيا':'سنوي',groupType:sanitizeText(item.groupType||'نظري',40),hoursPerWeek:hours,timetableHoursPerWeek:hours,hoursManual:false,totalWeeks:automaticWeeks,totalHours:hours*automaticWeeks,weeksManual:false,code:'',ects:0};
+                        sub={id:sourceId,name:sanitizeText(item.name,160),english:sanitizeText(item.name,160),professorId:resolvedProfessorId,level,systemType:'سنوي',groupType:sanitizeText(item.groupType||'نظري',40),hoursPerWeek:hours,timetableHoursPerWeek:hours,hoursManual:false,totalWeeks:automaticWeeks,totalHours:hours*automaticWeeks,weeksManual:false,code:'',ects:0};
                         state.subjects.push(sub);
                     }
                     sub.name=sanitizeText(item.name,160);
                     sub.professorId=resolvedProfessorId;
                     sub.level=level;
-                    sub.systemType=level===1?'بولونيا':'سنوي';
+                    sub.systemType='سنوي';
                     sub.groupType=sanitizeText(item.groupType||'نظري',40);
                     // احتفظ بقيمة الجدول كمصدر مرجعي، لكن لا تستبدل تعديل رئيس القسم اليدوي للساعات.
                     sub.timetableHoursPerWeek=hours;
@@ -11867,7 +11868,7 @@
             const prof = state.professors.find(p => p.id === sub.professorId);
             const professorSubjects = getProfessorSubjects();
             const subjectChooser = professorSubjects.length > 1 ? `<label style="font-size:11px;margin-top:0;">اختر المادة</label><select onchange="selectProfessorSubject(this.value)" style="margin-bottom:7px;">${professorSubjects.map(x=>`<option value="${escapeHtml(x.id)}" ${x.id===sub.id?'selected':''}>${escapeHtml(x.name)} — ${escapeHtml(x.groupType||'')}</option>`).join('')}</select>` : '';
-            const systemTag = sub.systemType === 'بولونيا' ? 'بولونيا' : 'سنوي';
+            const systemTag = 'سنوي'; // V45.65: كل المراحل سنوية
             const typeIcon = sub.groupType === 'نظري' ? '📖' : sub.groupType === 'عملي' ? '🔬' : '📖🔬';
             const typeClass = sub.groupType === 'نظري' ? 'bg-blue' : sub.groupType === 'عملي' ? 'bg-green' : 'bg-purple';
             const students = getStudentsForProfessor();
