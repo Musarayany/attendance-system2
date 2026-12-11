@@ -509,7 +509,7 @@
     <!-- ==================== شاشة تسجيل الدخول ==================== -->
     <div id="loginPage" class="login-box">
         <h1 style="text-align:center; font-size:1.5rem;">🏛️ قسم الفيزياء</h1>
-        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — V45.63.0 فرز المواد وتقارير الفترات</h3>
+        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — V45.64.0 فرز المواد وتقارير الفترات</h3>
         <label>اسم المستخدم</label>
         <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" autocomplete="username">
         <label>كلمة المرور</label>
@@ -828,6 +828,7 @@
                             <div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap;">
                                 <div style="min-width:160px;"><label for="attendanceRosterDay">اليوم حسب الجدول المنشور</label><select id="attendanceRosterDay" onchange="updateDayAttendanceRosterStatus()"><option value="">اختر اليوم</option><option value="0">السبت</option><option value="1">الأحد</option><option value="2">الاثنين</option><option value="3">الثلاثاء</option><option value="4">الأربعاء</option><option value="5">الخميس</option><option value="6">الجمعة</option></select></div>
                                 <button type="button" onclick="previewDayAttendanceRosters()" class="btn-secondary btn-sm">🖨️ معاينة / طباعة قوائم اليوم</button>
+                                <button type="button" onclick="previewDayLectureRosters()" class="btn-info btn-sm" title="كشف منفصل لكل محاضرة فيه اسم المادة والأستاذ والوقت من الجدول المنشور">🧾 كشف لكل محاضرة (مع المادة والأستاذ)</button>
                             </div>
                             <div id="attendanceRosterDayStatus" class="roster-export-status" aria-live="polite">اختر اليوم لطباعة شعبه ومجموعاته في جميع المراحل.</div>
                             <small style="display:block;margin-top:5px;">كشف واحد لكل شعبة أو مجموعة في اليوم، بأسماء الطلبة الحاليين ونفس الفورمة أعلاه. حقلا المادة والأستاذ متروكان للتعبئة لأن القائمة قد تستخدم لأكثر من محاضرة. هذا الخيار مستقل عن اختيارات الطباعة الفردية.</small>
@@ -1223,7 +1224,7 @@
         const INITIAL_CLOUD_READ_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
         let attendanceReadScope = null;
-        const APP_VERSION = '45.63.0-removal-permission';
+        const APP_VERSION = '45.64.0-lecture-rosters';
         window.getAttendanceBuildVersion = () => APP_VERSION;
         const inFlightFirebaseChanges = new Map();
         const SCHEMA_VERSION = 15;
@@ -13290,6 +13291,67 @@
             }));
             if(!rosters.length)return {ok:false,reason:`لا يوجد طلبة حاليون مرتبطون بشعب ومجموعات جدول ${day}.`};
             return {ok:true,day,rosters,empty,pages:rosters.reduce((n,r)=>n+Math.ceil(r.students.length/ATTENDANCE_ROSTER_STUDENTS_PER_PAGE),0)};
+        }
+
+        // V45.64: خيار إضافي: كشف منفصل لكل محاضرة في اليوم، باسم المادة والأستاذ والوقت من الجدول المنشور.
+        // نفس طريقة اختيار الطلبة في «قوائم اليوم» حتى تتطابق الأسماء بين الطريقتين.
+        function getDayLectureRosters(dayValue) {
+            const days=['السبت','الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة'];
+            const raw=String(dayValue??'');
+            if(!/^[0-6]$/.test(raw))return {ok:false,reason:'اختر اليوم أولاً.'};
+            const day=days[Number(raw)];
+            const published=getPublishedStructuredLectures();
+            if(!published.length)return {ok:false,reason:'لا يوجد جدول أسبوعي منشور لتحديد محاضرات اليوم.'};
+            const lectures=published.filter(l=>l.dayName?
+                normalizeMatchText(l.dayName)===normalizeMatchText(day):Number(l.dayIndex)===Number(raw));
+            if(!lectures.length)return {ok:false,reason:`لا توجد محاضرات منشورة يوم ${day}.`};
+            const deleted=getOfficiallyDeletedStudentIds();
+            const active=[...new Map((state.students||[]).filter(st=>!deleted.has(String(st.id))).map(st=>[String(st.id),st])).values()];
+            const logoData=getAttendanceRosterLogoData();
+            const any=v=>['الكل','*'].includes(v);
+            let incomplete=0,empty=0;
+            const rosters=[];
+            for(const lecture of lectures){
+                const hasStage=!!lecture.stageName||(lecture.stageIndex!==undefined&&lecture.stageIndex!==null&&Number.isFinite(Number(lecture.stageIndex)));
+                const level=hasStage?lectureStageLevel(lecture):0;
+                const practical=String(lecture.type||'').includes('عملي');
+                const target=normalizeGroupName(practical?(lecture.practicalGroup||lecture.targetGroup||''):(lecture.theoreticalGroup||lecture.targetGroup||''),'');
+                if(!level||!target||target==='غير محدد'){incomplete++;continue;}
+                const theory=normalizeGroupName(lecture.theoreticalGroup||'','');
+                const students=active.filter(st=>Number(st.level)===Number(level)&&
+                    (any(target)||(practical?studentPracticalGroup(st):studentTheoreticalGroup(st))===target)&&
+                    (!practical||!theory||any(theory)||studentTheoreticalGroup(st)===theory)&&
+                    studentTheoreticalGroup(st)&&studentTheoreticalGroup(st)!=='غير محدد'&&(!practical||studentPracticalGroup(st)))
+                    .sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ar'));
+                if(!students.length){empty++;continue;}
+                const subject=(state.subjects||[]).find(s=>String(s.id)===String(lecture.subjectId||'')||String(s.timetableSourceId||'')===String(lecture.subjectId||''))||null;
+                const professor=(state.professors||[]).find(p=>String(p.id)===String(lecture.professorId||'')||String(p.timetableSourceId||'')===String(lecture.professorId||''))||(subject?getAttendanceRosterProfessor(subject):null);
+                const time=lecture.startClock||formatScheduleMinutes(lecture.startMinutes);
+                rosters.push({
+                    ok:true,level:Number(level),theory:practical?theory:target,practical:practical?target:'',startMinutes:Number(lecture.startMinutes)||0,
+                    levelLabel:getLevelName(level),theoryLabel:practical?(theory||'—'):target,practicalLabel:practical?target:'—',
+                    subjectName:lecture.subjectName||subject?.name||'________________',
+                    professorName:lecture.teacherName||professor?.name||'________________',
+                    subjectType:`${practical?'عملي':'نظري'} — ${day} — ${time}${lecture.hall?' — '+lecture.hall:''}`,
+                    logoData,students
+                });
+            }
+            if(incomplete)return {ok:false,reason:`تعذر تحديد المرحلة أو المجموعة في ${incomplete} محاضرة من جدول ${day}. أكمل بياناتها في الجدول قبل الطباعة.`};
+            rosters.sort((a,b)=>a.level-b.level||a.startMinutes-b.startMinutes||String(a.theoryLabel).localeCompare(String(b.theoryLabel),'ar')||String(a.practicalLabel).localeCompare(String(b.practicalLabel),'ar'));
+            if(!rosters.length)return {ok:false,reason:`لا يوجد طلبة حاليون لمحاضرات جدول ${day}.`};
+            return {ok:true,day,rosters,empty,pages:rosters.reduce((n,r)=>n+Math.ceil(r.students.length/ATTENDANCE_ROSTER_STUDENTS_PER_PAGE),0)};
+        }
+        function previewDayLectureRosters() {
+            const data=getDayLectureRosters(document.getElementById('attendanceRosterDay')?.value);
+            const status=document.getElementById('attendanceRosterDayStatus');
+            if(!data.ok){if(status)status.textContent=data.reason;alert(data.reason);return;}
+            if(status)status.textContent=`يوم ${data.day}: ${data.rosters.length} كشف (كشف لكل محاضرة) — ${data.pages} صفحة.${data.empty?' توجد محاضرات لمجموعات بلا طلبة حاليين؛ لم تُطبع.':''}`;
+            const win=window.open('','_blank');
+            if(!win){alert('اسمح للنوافذ المنبثقة لفتح معاينة الكشوف.');return;}
+            const pages=data.rosters.map(buildAttendanceRosterPagesHtml).join('');
+            win.document.open();
+            win.document.write(`<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><title>كشوف محاضرات يوم ${escapeHtml(data.day)}</title><style>${attendanceRosterStandaloneStyles()}</style></head><body>${pages}<script>window.onload=function(){setTimeout(function(){window.print();},400);};<\/script></body></html>`);
+            win.document.close();
         }
 
         function updateDayAttendanceRosterStatus() {
