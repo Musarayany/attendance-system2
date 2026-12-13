@@ -509,11 +509,11 @@
     <!-- ==================== شاشة تسجيل الدخول ==================== -->
     <div id="loginPage" class="login-box">
         <h1 style="text-align:center; font-size:1.5rem;">🏛️ قسم الفيزياء</h1>
-        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — المرحلة الأولى — V45.65.0 فرز المواد وتقارير الفترات</h3>
+        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — المرحلة الأولى — V45.66.0 فرز المواد وتقارير الفترات</h3>
         <label>اسم المستخدم</label>
-        <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" autocomplete="username">
+        <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>كلمة المرور</label>
-        <input type="password" id="loginPassword" placeholder="••••••••" autocomplete="current-password">
+        <input type="password" id="loginPassword" placeholder="••••••••" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label class="login-remember"><input type="checkbox" id="keepSignedIn" checked> إبقاء دخول الأستاذ محفوظا على هذا الجهاز حتى يضغط «خروج»</label>
         <button id="loginButton" onclick="handleLogin()" style="margin-top:10px; width:100%;">دخول</button>
         <p id="loginError" style="color:red; margin-top:6px; text-align:center; font-size:12px;"></p>
@@ -1673,7 +1673,7 @@
         const INITIAL_CLOUD_READ_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
         let attendanceReadScope = null;
-        const APP_VERSION = '45.65.0-annual-system-stage1-cloudflare';
+        const APP_VERSION = '45.66.0-login-fix-stage1-cloudflare';
         window.getAttendanceBuildVersion = () => APP_VERSION;
         const inFlightFirebaseChanges = new Map();
         const SCHEMA_VERSION = 15;
@@ -4409,8 +4409,12 @@
             try { localStorage.setItem('attendance_login_guard_v21', JSON.stringify(guard)); } catch (e) {}
         }
 
+        // V45.66: لوحات مفاتيح الهاتف قد تُدخل ی/ک الفارسيتين وأرقاماً عربية ورموزاً غير مرئية.
         function normalizeLoginIdentifier(value) {
-            return normalizeProfessorIdentityName(String(value || '').replace(/ـ/g, '').trim());
+            const cleaned = String(value || '').replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+                .replace(/ی/g, 'ي').replace(/ک/g, 'ك').replace(/ـ/g, '')
+                .replace(/[٠-٩]/g, c => String(c.charCodeAt(0) - 1632)).replace(/[۰-۹]/g, c => String(c.charCodeAt(0) - 1776));
+            return normalizeProfessorIdentityName(cleaned.trim());
         }
 
         function professorLoginAliases(prof) {
@@ -4433,13 +4437,13 @@
                 return aliases.some(alias => alias === raw || alias.toLocaleLowerCase('ar') === raw.toLocaleLowerCase('ar')) ||
                     aliases.some(alias => normalizeLoginIdentifier(alias) === normalized);
             });
-            if (candidates.length === 1) return { professor:candidates[0], ambiguous:false };
+            if (candidates.length === 1) return { professor:candidates[0], ambiguous:false, candidates };
             if (candidates.length > 1) {
                 const exact = candidates.filter(prof => professorLoginAliases(prof).some(alias => alias === raw));
-                if (exact.length === 1) return { professor:exact[0], ambiguous:false };
-                return { professor:null, ambiguous:true };
+                if (exact.length === 1) return { professor:exact[0], ambiguous:false, candidates };
+                return { professor:null, ambiguous:true, candidates };
             }
-            return { professor:null, ambiguous:false };
+            return { professor:null, ambiguous:false, candidates:[] };
         }
 
         function completeSuccessfulLogin(user, username) {
@@ -4537,26 +4541,52 @@
                     }
                 }
 
+                // V45.66: على هاتف يفتح البرنامج أول مرة قد تستغرق قراءة البيانات من الخادم أكثر من 6 ثوانٍ؛
+                // كان الدخول يُرفض قبل وصول الأساتذة وكلمات المرور. ننتظر القراءة الأولى حتى 30 ثانية.
+                const waitForCloudProfessors = async () => {
+                    if (cloudInitialReadComplete || !cloudSyncPromise || navigator.onLine === false) return false;
+                    button.textContent = 'جارٍ تحميل بيانات الأساتذة...';
+                    await withTimeout(cloudSyncPromise, 30000, 'انتهت مهلة تحديث قائمة الأساتذة').catch(() => false);
+                    button.textContent = 'جارٍ التحقق...';
+                    return true;
+                };
+                const passwordVariants = [...new Set([password, normalizeDigits(password), password.trim(), normalizeDigits(password.trim())])];
+                const tryProfessorLogin = async (match) => {
+                    const list = match.professor ? [match.professor] : (match.candidates || []);
+                    const hits = [];
+                    for (const prof of list) {
+                        const pwd = getProfessorUnifiedPassword(prof);
+                        if (!pwd.hasPassword) continue;
+                        const legacyPlaintext = pwd.hash && !isPasswordHash(pwd.hash);
+                        for (const pw of passwordVariants) {
+                            const ok = legacyPlaintext ? pw === pwd.hash : await verifyPassword(pw, pwd.hash);
+                            if (ok) { hits.push({ prof, pw, pwd, legacyPlaintext }); break; }
+                        }
+                    }
+                    const ids = new Set(hits.map(h => String((chooseCanonicalProfessor(getProfessorIdentityCluster(h.prof)) || h.prof).id)));
+                    return ids.size === 1 ? hits[0] : (hits.length ? 'ambiguous' : null);
+                };
                 let match = findProfessorForLogin(username);
-                if (!match.professor && !match.ambiguous && cloudSyncPromise && navigator.onLine !== false) {
-                    await withTimeout(cloudSyncPromise, 6000, 'انتهت مهلة تحديث قائمة الأساتذة').catch(() => false);
-                    match = findProfessorForLogin(username);
-                }
-                if (match.ambiguous) {
-                    errorEl.innerText = 'يوجد أكثر من أستاذ بالاسم نفسه. اطلب من رئيس القسم تعيين اسم مستخدم مميز.';
+                if (!match.professor && !match.ambiguous && await waitForCloudProfessors()) match = findProfessorForLogin(username);
+                let hit = await tryProfessorLogin(match);
+                if (!hit && await waitForCloudProfessors()) { match = findProfessorForLogin(username); hit = await tryProfessorLogin(match); }
+                if (hit === 'ambiguous') {
+                    errorEl.innerText = 'يوجد أكثر من أستاذ بالاسم نفسه وكلمة المرور نفسها. اطلب من رئيس القسم تعيين اسم مستخدم مميز.';
                     return;
                 }
-                const prof = match.professor;
-                if (prof) {
-                    const pwd = getProfessorUnifiedPassword(prof);
-                    const legacyPlaintext = pwd.hasPassword && pwd.hash && !isPasswordHash(pwd.hash);
-                    const valid = legacyPlaintext ? password === pwd.hash : (pwd.hasPassword && await verifyPassword(password, pwd.hash));
-                    if (valid) {
-                        const canonical = chooseCanonicalProfessor(getProfessorIdentityCluster(prof)) || prof;
-                        completeSuccessfulLogin({ role:'professor', id:canonical.id, name:canonical.name }, username);
-                        if (legacyPlaintext || /^[a-f0-9]{64}$/i.test(pwd.hash)) upgradePasswordWithoutBlocking(canonical, password, 'professor');
-                        return;
-                    }
+                if (hit) {
+                    const canonical = chooseCanonicalProfessor(getProfessorIdentityCluster(hit.prof)) || hit.prof;
+                    completeSuccessfulLogin({ role:'professor', id:canonical.id, name:canonical.name }, username);
+                    if (hit.legacyPlaintext || /^[a-f0-9]{64}$/i.test(hit.pwd.hash)) upgradePasswordWithoutBlocking(canonical, hit.pw, 'professor');
+                    return;
+                }
+                if (!cloudInitialReadComplete) {
+                    errorEl.innerText = '⏳ لم تكتمل قراءة بيانات الأساتذة من الخادم بعد. تأكد من الإنترنت وأعد المحاولة بعد قليل.';
+                    return;
+                }
+                if ((match.professor || match.candidates?.length) && !(match.professor ? [match.professor] : match.candidates).some(prof => getProfessorUnifiedPassword(prof).hasPassword)) {
+                    errorEl.innerText = '🔑 لم تُعيَّن كلمة مرور لهذا الأستاذ بعد. اطلب من رئيس القسم تعيينها من «إدارة الأساتذة».';
+                    return;
                 }
 
                 const failure = recordFailedLogin(username);
