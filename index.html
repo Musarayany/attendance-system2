@@ -509,7 +509,7 @@
     <!-- ==================== شاشة تسجيل الدخول ==================== -->
     <div id="loginPage" class="login-box">
         <h1 style="text-align:center; font-size:1.5rem;">🏛️ قسم الفيزياء</h1>
-        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — V45.66.0 فرز المواد وتقارير الفترات</h3>
+        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — V45.67.0 فرز المواد وتقارير الفترات</h3>
         <label>اسم المستخدم</label>
         <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>كلمة المرور</label>
@@ -978,7 +978,7 @@
                             </div>
                             <div id="quickHistoricalPermissionRange" style="font-size:9px;color:#166534;margin-top:4px;"></div>
                         </div>
-                        <small>ساعات المادة يحددها رئيس القسم فقط. عند وجود إذن لتاريخ قديم يمكنك اختيار التاريخ هنا ثم استخدام أزرار «حاضر/غائب» العادية في الوضع السريع مباشرة.</small>
+                        <small>ساعات المادة يحددها رئيس القسم فقط. يمكنك اختيار تاريخ محاضرة سابقة هنا ثم استخدام أزرار «حاضر/غائب» العادية في الوضع السريع مباشرة.</small>
                     </div>
                     <div class="card">
                         <h4>📷 مسح باركود الطالب</h4>
@@ -1224,7 +1224,7 @@
         const INITIAL_CLOUD_READ_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
         let attendanceReadScope = null;
-        const APP_VERSION = '45.66.0-login-fix';
+        const APP_VERSION = '45.67.0-open-past-dates';
         window.getAttendanceBuildVersion = () => APP_VERSION;
         const inFlightFirebaseChanges = new Map();
         const SCHEMA_VERSION = 15;
@@ -5256,7 +5256,7 @@
             const student=state.students.find(st=>String(st.id)===String(studentId));
             if(!student)return {ok:false,reason:'الطالب غير موجود في قاعدة الطلبة.'};
             if(isStudentOfficiallyDeleted(studentId))return {ok:false,reason:'الطالب محذوف نهائياً.'};
-            if(state.currentUser?.role==='professor' && leaveCoverageMissing(context?.date)){ensureLeaveListenerScope();return {ok:false,reason:'جارٍ تحميل إجازات تلك الفترة للتحقق منها؛ أعد المحاولة بعد لحظات.'};}
+            if(state.currentUser?.role==='professor' && leaveCoverageMissing(context?.date)){requestLeaveCoverageFrom(context.date);ensureLeaveListenerScope();return {ok:false,reason:'جارٍ تحميل إجازات تلك الفترة للتحقق منها؛ أعد المحاولة بعد لحظات.'};}
             if(state.currentUser?.role==='professor' && !leaveCloudReady)return {ok:false,reason:'تعذر التحقق من الإجازات المعتمدة؛ لا يُسمح بالتعديل قبل استعادة اتصال الإجازات.'};
             if(state.currentUser?.role==='professor' && leaveForAttendance(studentId,subject,context))return {ok:false,reason:'إجازة معتمدة من رئيس القسم لهذه المحاضرة؛ تعديل حالة الطالب ممنوع.'};
             if(!subject||!state.subjects.some(s=>String(s.id)===String(subject.id)))return {ok:false,reason:'المادة غير موجودة.'};
@@ -5267,7 +5267,7 @@
                 const groupName=context?.groupName||professorGroupNameForStudent(student,subject);
                 const withinNormal48h=professorHas48hAttendanceAccess(subject,groupName,context.date,context.sessionTime);
                 const historicalPermission=hasHistoricalAttendanceCreatePermission(subject,context.date,state.currentUser.id);
-                if(!withinNormal48h && !historicalPermission)
+                if(!withinNormal48h && !historicalPermission && !professorOpenPastDate(subject,context.date))
                     return {ok:false,reason:'انتهت مهلة الـ48 ساعة لهذا التاريخ، ولا يوجد إذن فعال من رئيس القسم للتسجيل أو التعديل.'};
             }
             if(!removalOverride && isProfessorLectureEffectivelyLocked(subject,{...context,groupName:context?.groupName||professorGroupNameForStudent(student,subject)}))return {ok:false,reason:'المحاضرة مقفلة بعد انتهاء المهلة ولا يوجد إذن فعال من رئيس القسم.'};
@@ -5349,7 +5349,7 @@
             const isHistorical=String(context.date||'')<getLocalDateISO();
             if(isHistorical && records.length===0 && state.currentUser?.role==='professor'){
                 const withinNormal48h=professorHas48hAttendanceAccess(subject,context.groupName||professorGroupNameForStudent(state.students.find(st=>String(st.id)===String(studentId)),subject),context.date,context.sessionTime);
-                if(!withinNormal48h && !hasHistoricalAttendanceCreatePermission(subject,context.date,state.currentUser.id)){
+                if(!withinNormal48h && !hasHistoricalAttendanceCreatePermission(subject,context.date,state.currentUser.id) && !professorOpenPastDate(subject,context.date)){
                     throw new Error('انتهت مهلة الـ48 ساعة لهذه المحاضرة، ولا توجد صلاحية من رئيس القسم لإنشاء غياب/حضور جديد بهذا التاريخ القديم.');
                 }
             }
@@ -7837,12 +7837,20 @@
         // من النافذة يُمنع (لا يُعتبر "لا إجازة") حتى تُحمَّل إجازات تلك الفترة.
         const LEAVE_WINDOW_DAYS = 14;
         let leaveWindowStart = '';
+        let leaveWindowRequestedStart = ''; // V45.67: أقدم تاريخ رجع إليه الأستاذ في هذه الجلسة
+        function requestLeaveCoverageFrom(date){
+            const d=String(date||'');
+            if(!isValidAttendanceDate(d))return;
+            if(!leaveWindowRequestedStart||d<leaveWindowRequestedStart)leaveWindowRequestedStart=d;
+            if(leaveCoverageMissing(d))ensureLeaveListenerScope();
+        }
         function desiredLeaveWindowStart(){
             if(state.currentUser?.role==='admin')return '';
             // V45.63: صلاحية إزالة الغيابات تشمل أي تاريخ؛ نحتاج كل الإجازات للتحقق منها طوال مدة الصلاحية.
             try{ if(getActiveAbsenceRemovalPermission())return ''; }catch(e){}
             const d=new Date(getLocalDateISO()+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-LEAVE_WINDOW_DAYS);
             let start=d.toISOString().slice(0,10);
+            if(leaveWindowRequestedStart&&leaveWindowRequestedStart<start)start=leaveWindowRequestedStart;
             const me=String(state.currentUser?.id||'');
             if(me)(state.appSettings||[]).forEach(x=>{
                 if(x&&x.kind==='historicalAttendancePermission'&&x.enabled===true&&String(x.professorId||'')===me){const f=String(x.fromDate||'0000-01-01');if(f<start)start=f;}
@@ -10928,9 +10936,8 @@
             }
             if(timeInput)timeInput.value='';
             const quickDate=document.getElementById('quickHistoricalDate');
-            const sub=getProfessorSubject();
-            const permission=sub?getHistoricalAttendancePermission(sub,state.currentUser?.id):null;
-            if(quickDate&&permission?.enabled&&dateInput?.value>=permission.fromDate&&dateInput?.value<=permission.toDate)quickDate.value=dateInput.value;
+            if(quickDate&&dateInput?.value)quickDate.value=dateInput.value;
+            if(dateInput?.value)requestLeaveCoverageFrom(dateInput.value);
             const savedView=captureProfessorViewState();
             renderProfessorGroups(getStudentsForProfessor());
             renderProfessorAttendance(getProfessorSubject()?.id);
@@ -11135,6 +11142,13 @@
             const pid=String(professorId||subject.professorId||'');
             const id=historicalAttendancePermissionId(subject.id,pid);
             return (state.appSettings||[]).find(x=>x&&x.id===id&&x.kind==='historicalAttendancePermission')||null;
+        }
+        // V45.67 (قرار رئيس القسم): الأستاذ يستطيع الرجوع إلى أي محاضرة سابقة في مواده وتسجيل غياباتها
+        // دون إذن ودون حد الـ48 ساعة، ما دامت غير مرسلة. المحاضرة المرسلة تبقى مقفلة ولا تُفتح إلا بقرار رئيس القسم.
+        function professorOpenPastDate(subject,date){
+            if(state.currentUser?.role!=='professor'||!subject)return false;
+            const d=String(date||'');
+            return isValidAttendanceDate(d)&&d<=getLocalDateISO()&&subjectBelongsToCurrentProfessor(subject);
         }
         function hasHistoricalAttendanceCreatePermission(subject,date,professorId=null){
             if(!subject||!isValidAttendanceDate(String(date||'')))return false;
@@ -11808,26 +11822,25 @@
             const range=document.getElementById('quickHistoricalPermissionRange');
             if(!box||!input)return;
             const sub=getProfessorSubject();
-            const permission=sub?getHistoricalAttendancePermission(sub,state.currentUser?.id):null;
-            const enabled=state.currentUser?.role==='professor' && permission?.enabled===true;
+            const enabled=state.currentUser?.role==='professor' && !!sub;
             box.style.display=enabled?'block':'none';
             if(!enabled)return;
-            input.min=permission.fromDate||'';
-            input.max=permission.toDate||getLocalDateISO();
-            const workDate=getProfessorAttendanceWorkDate();
-            input.value=(workDate>=input.min&&workDate<=input.max)?workDate:(permission.toDate||getLocalDateISO());
-            if(range)range.textContent=`مدة الإذن: ${permission.fromDate} ← ${permission.toDate}. اختيار التاريخ هنا يطبق على الوضع السريع والشعب أدناه.`;
+            const title=box.querySelector('div');
+            if(title)title.textContent='🗓️ الرجوع إلى محاضرة سابقة: اختر تاريخها وسجّل غياباتها (المحاضرات غير المرسلة)';
+            input.min='';
+            input.max=getLocalDateISO();
+            input.value=getProfessorAttendanceWorkDate();
+            if(range)range.textContent='اختيار التاريخ هنا يطبق على الوضع السريع والشعب أدناه. المحاضرة التي أرسلت غياباتها تبقى مقفلة ولا تُفتح إلا بقرار رئيس القسم.';
         }
 
         function applyQuickHistoricalAttendanceDate(value){
             const sub=getProfessorSubject();
-            const permission=sub?getHistoricalAttendancePermission(sub,state.currentUser?.id):null;
-            if(!permission?.enabled){showAttendanceToast('لا يوجد إذن فعال للتسجيل بتاريخ قديم.','warning');refreshQuickHistoricalPermissionUI();return;}
             const date=String(value||'');
-            if(!isValidAttendanceDate(date)||date<permission.fromDate||date>permission.toDate){
-                showAttendanceToast(`التاريخ يجب أن يكون ضمن مدة الإذن: ${permission.fromDate} ← ${permission.toDate}`,'warning');
+            if(!sub||!professorOpenPastDate(sub,date)){
+                showAttendanceToast('اختر تاريخاً صحيحاً غير مستقبلي لمحاضرة في موادك.','warning');
                 refreshQuickHistoricalPermissionUI(); return;
             }
+            requestLeaveCoverageFrom(date);
             const dateInput=document.getElementById('profAbsentDate');
             const timeInput=document.getElementById('profSessionTime');
             if(dateInput)dateInput.value=date;
@@ -11838,7 +11851,7 @@
             renderProfessorSubmissionStatus(sub);
             refreshQuickHistoricalPermissionUI();
             restoreProfessorViewState(savedView,'');
-            showAttendanceToast(`🔓 الوضع السريع الآن على محاضرات ${date}`,'success');
+            showAttendanceToast(`🗓️ الوضع السريع الآن على محاضرات ${date}`,'success');
         }
 
         function returnQuickAttendanceToToday(){
@@ -12064,11 +12077,12 @@
             const isCurrent=desiredDate===today && clock.minutes>=Number(lecture.startMinutes) && clock.minutes<Number(lecture.startMinutes)+(Number(lecture.durationMinutes)||60);
             const access=getProfessorAttendanceWindowForLecture(desiredDate,lecture);
             const specialOldPermission=state.currentUser?.role==='professor' && hasHistoricalAttendanceCreatePermission(subject,desiredDate,state.currentUser.id);
-            if(state.currentUser?.role==='professor' && !access.allowed && !specialOldPermission){
+            const openPast=professorOpenPastDate(subject,desiredDate);
+            if(state.currentUser?.role==='professor' && !access.allowed && !specialOldPermission && !openPast){
                 return {ok:false,code:'expired-48h',reason:`انتهت مهلة الأستاذ: يسمح بالتسجيل حتى 48 ساعة بعد نهاية المحاضرة. انتهت المهلة في ${access.deadlineText}.`,date:desiredDate,groupName,lecture};
             }
             return {
-                ok:true,code:isCurrent?'current':(access.allowed?'grace-48h':'admin-authorized-old'),
+                ok:true,code:isCurrent?'current':(access.allowed?'grace-48h':(specialOldPermission?'admin-authorized-old':'open-past')),
                 date:desiredDate,groupName,sessionTime,sessionKey:attendanceSessionKey(sessionTime),
                 lectureId:String(lecture.id||''),lecture,subjectId:String(subject.id),professorId:String(subject.professorId||''),
                 scheduleVersionId:String(lecture._scheduleVersionId||version?.id||''),
