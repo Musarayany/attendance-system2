@@ -509,7 +509,7 @@
     <!-- ==================== شاشة تسجيل الدخول ==================== -->
     <div id="loginPage" class="login-box">
         <h1 style="text-align:center; font-size:1.5rem;">🏛️ قسم الفيزياء</h1>
-        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — المرحلة الأولى — V45.67.0 فرز المواد وتقارير الفترات</h3>
+        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — المرحلة الأولى — V45.68.0 فرز المواد وتقارير الفترات</h3>
         <label>اسم المستخدم</label>
         <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>كلمة المرور</label>
@@ -1673,7 +1673,7 @@
         const INITIAL_CLOUD_READ_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
         let attendanceReadScope = null;
-        const APP_VERSION = '45.67.0-open-past-dates-stage1-cloudflare';
+        const APP_VERSION = '45.68.0-fast-reports-stage1-cloudflare';
         window.getAttendanceBuildVersion = () => APP_VERSION;
         const inFlightFirebaseChanges = new Map();
         const SCHEMA_VERSION = 15;
@@ -11102,9 +11102,10 @@
 
         function calculateAnnualAbsence(studentId, subject, reportPeriod=null) {
             if (!subject || isStudentOfficiallyDeleted(studentId)) return { totalAbsentHours: 0, unexcusedHours:0, excusedHours:0, absencePercentage: 0, unexcusedPercentage:0, annualCourseHours: subject?getSubjectCourseHours(subject):0, status: 'جيد' };
-            const records = getLogicalAttendanceRecords(state.attendances).filter(a =>
-                String(a.studentId) === String(studentId) && String(a.subjectId) === String(subject.id) && Number(a.hours) > 0
-                && officerAttendanceInReportPeriod(a,reportPeriod)
+            // V45.68: سجلات هذا الطالب في هذه المادة فقط (فهرس)، بدل المرور على كل الغيابات (~57 ألفاً)
+            // لكل طالب ولكل مادة؛ تقرير مرحلة كاملة كان يجري مئات الملايين من المقارنات فيُغلق الهاتف الصفحة.
+            const records = getLogicalAttendanceForStudentSubject(studentId, subject.id).filter(a =>
+                Number(a.hours) > 0 && officerAttendanceInReportPeriod(a,reportPeriod)
             );
             const totalAbsentHours = records.reduce((sum, a) => sum + getAttendanceEffectiveHours(a, subject), 0);
             const unexcusedHours = records
@@ -14388,7 +14389,8 @@
             'getStudentAttendanceSummary','renderAll','renderAdmin','renderOfficer','renderProfessor',
             'renderLevels','renderOfficerLevels','renderStatisticsDashboard','renderOfficerReport',
             'renderFilteredStatusDetails','renderProfessorGroups','renderProfessorAttendance',
-            'refreshProfessorAttendanceSummariesOnly','renderStudentSelection'
+            'refreshProfessorAttendanceSummariesOnly','renderStudentSelection',
+            'switchOfficerTab','showOfficerLevelDetail'
         ].forEach(name=>{
             const original=globalThis[name];
             if(typeof original==='function') globalThis[name]=function(...args){return withAttendanceReadScope(original,this,args);};
