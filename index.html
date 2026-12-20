@@ -509,7 +509,7 @@
     <!-- ==================== شاشة تسجيل الدخول ==================== -->
     <div id="loginPage" class="login-box">
         <h1 style="text-align:center; font-size:1.5rem;">🏛️ قسم الفيزياء</h1>
-        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — V45.68.0 فرز المواد وتقارير الفترات</h3>
+        <h3 style="text-align:center; color:#4a5568; margin-bottom:12px; font-size:0.9rem;">نظام إدارة الغيابات — V45.69.0 فرز المواد وتقارير الفترات</h3>
         <label>اسم المستخدم</label>
         <input type="text" id="loginUsername" placeholder="أدخل اسم المستخدم" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
         <label>كلمة المرور</label>
@@ -1224,7 +1224,7 @@
         const INITIAL_CLOUD_READ_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
         let attendanceReadScope = null;
-        const APP_VERSION = '45.68.0-fast-reports';
+        const APP_VERSION = '45.69.0-login-tracking';
         window.getAttendanceBuildVersion = () => APP_VERSION;
         const inFlightFirebaseChanges = new Map();
         const SCHEMA_VERSION = 15;
@@ -3723,7 +3723,10 @@
             if (document.visibilityState === 'hidden') {
                 saveUiState();
                 scheduleLocalPersistence(0);
-            } else if (!cloudConnected && Date.now() - lastCloudSyncAt > 30000) connectAndSyncCloud();
+            } else {
+                if (!cloudConnected && Date.now() - lastCloudSyncAt > 30000) connectAndSyncCloud();
+                try { recordProfessorActivity('open'); } catch (e) {}
+            }
         });
         window.addEventListener('pagehide', () => { if (state.initialLoadDone) { saveUiState(); scheduleLocalPersistence(0); } });
         window.addEventListener('beforeunload', () => { if (state.initialLoadDone) saveUiState(); });
@@ -4155,7 +4158,33 @@
             if (e.key === 'Enter' && !document.getElementById('loginPage').classList.contains('hidden')) handleLogin();
         });
 
+        // V45.69: سجل دخول الأساتذة (اليوم ووقت أول وآخر دخول) لمتابعة الإرسال لدى رئيس القسم ومسؤول الغيابات.
+        // سجل صغير واحد لكل أستاذ في الإعدادات، يُحدَّث مرة كل 30 دقيقة على الأكثر، ويحفظ آخر 45 يوماً.
+        const PROFESSOR_ACTIVITY_MIN_GAP_MS = 30 * 60 * 1000;
+        function professorActivityId(professorId){ return 'professorActivity__'+String(professorId||'').replace(/[^A-Za-z0-9_-]/g,'_'); }
+        function recordProfessorActivity(kind){
+            try{
+                if(state.currentUser?.role!=='professor'||!state.initialLoadDone)return;
+                const pid=String(state.currentUser.id||''); if(!pid)return;
+                const id=professorActivityId(pid);
+                const existing=(state.appSettings||[]).find(x=>x&&x.id===id)||null;
+                const now=serverNow(), today=getLocalDateISO();
+                const days={...(existing?.days||{})};
+                const day=days[today]?{...days[today]}:null;
+                if(day && kind!=='login' && now-Number(day.lastAt||0)<PROFESSOR_ACTIVITY_MIN_GAP_MS)return;
+                days[today]={firstAt:Number(day?.firstAt)||now,lastAt:now,count:(Number(day?.count)||0)+1};
+                Object.keys(days).sort().slice(0,-45).forEach(k=>delete days[k]);
+                const rec={...(existing||{}),id,kind:'professorActivity',professorId:pid,professorName:sanitizeText(state.currentUser.name||'',150),
+                    lastSeenAt:now,days,updatedAt:now};
+                if(kind==='login')rec.lastLoginAt=now;
+                state.appSettings=(state.appSettings||[]).filter(x=>String(x?.id||'')!==id); state.appSettings.push(rec);
+                scheduleLocalPersistence(1500);
+                setTimeout(()=>{ try{ pushToFirebase({silent:true}).catch(()=>{}); }catch(e){} },2500);
+            }catch(e){ console.warn('تعذر تسجيل دخول الأستاذ:',e); }
+        }
+
         function enterApp(restored = false) {
+            try { recordProfessorActivity(restored ? 'open' : 'login'); } catch (e) {}
             document.getElementById('loginPage').classList.add('hidden');
             document.getElementById('appContainer').classList.remove('hidden');
             document.getElementById('currentUserDisplay').innerText = '👤 ' + state.currentUser.name;
@@ -10620,6 +10649,68 @@
             if(!submission)return '—';
             return getSubmissionCloudIssue(subject,submission) || 'مؤكدة محلياً من سجل المزامنة';
         }
+        // V45.69: هل أُرسلت محاضرة معينة لأستاذ معين؟ (نفس منطق جهاز الأستاذ لكن لأي أستاذ)
+        function lectureSubmittedForProfessor(subject, professorIds, context) {
+            const key=submittedLectureKey(subject,context);
+            const time=normalizeSessionTime(context.sessionTime||'');
+            const start=time?baghdadLectureEpoch(context.date,Number(time.slice(0,2))*60+Number(time.slice(3,5))):0;
+            for(const pid of professorIds){ if(isAdminReopenStillActive(subject,pid))return false; }
+            return (state.submissions||[]).some(x=>{
+                if(x.declaration!=='completed'||String(x.subjectId)!==String(subject.id)||!professorIds.has(String(x.professorId)))return false;
+                if(Array.isArray(x.submittedLectureKeys))return x.submittedLectureKeys.includes(key);
+                return start ? start<=Number(x.createdAt||0) : String(context.date||'')<=String(x.date||'');
+            });
+        }
+        function getProfessorDayActivityRows(level, dateISO) {
+            const today=getLocalDateISO(), nowMin=getBaghdadClock().minutes;
+            const subjects=state.subjects.filter(s=>Number(s.level)===Number(level)&&s.timetableActive!==false&&s.professorId);
+            const byProf=new Map();
+            subjects.forEach(sub=>{
+                const prof=state.professors.find(p=>String(p.id)===String(sub.professorId))||null; if(!prof)return;
+                const canon=chooseCanonicalProfessor(getProfessorIdentityCluster(prof))||prof;
+                const ids=professorIdentityIdSet(canon); ids.add(String(prof.id)); ids.add(String(canon.id));
+                const key=String(canon.id);
+                if(!byProf.has(key))byProf.set(key,{prof:canon,ids,lectures:[]});
+                const entry=byProf.get(key); prof && professorIdentityIdSet(prof).forEach(x=>entry.ids.add(String(x)));
+                const groups=[...new Set(state.students.filter(st=>studentMatchesSubject(st,sub)).map(st=>professorGroupNameForStudent(st,sub)))];
+                groups.forEach(g=>getScheduledAttendanceLectures(sub,g,dateISO).forEach(l=>{
+                    const time=formatMinutes24(l.startMinutes);
+                    const started=dateISO<today||(dateISO===today&&Number(l.startMinutes)<=nowMin);
+                    entry.lectures.push({sub,group:g,time,started,submitted:started&&lectureSubmittedForProfessor(sub,entry.ids,{date:dateISO,sessionTime:time,groupName:g})});
+                }));
+            });
+            const acts=(state.appSettings||[]).filter(x=>x&&x.kind==='professorActivity');
+            return [...byProf.values()].filter(e=>e.lectures.length).map(e=>{
+                const act=acts.filter(a=>e.ids.has(String(a.professorId))).map(a=>a.days?.[dateISO]).filter(Boolean)
+                    .reduce((m,d)=>m?{firstAt:Math.min(m.firstAt,d.firstAt),lastAt:Math.max(m.lastAt,d.lastAt)}:{firstAt:d.firstAt,lastAt:d.lastAt},null);
+                const due=e.lectures.filter(l=>l.started), done=due.filter(l=>l.submitted);
+                const code=!due.length?'future':done.length===due.length?'done':act?'slack':'absent';
+                return {prof:e.prof,lectures:e.lectures,due:due.length,done:done.length,act,code};
+            }).sort((a,b)=>({slack:0,absent:1,future:2,done:3}[a.code]-{slack:0,absent:1,future:2,done:3}[b.code])||String(a.prof.name).localeCompare(String(b.prof.name),'ar'));
+        }
+        function changeOfficerActivityDate(value){
+            const v=String(value||''); if(!isValidAttendanceDate(v)||v>getLocalDateISO())return;
+            state.officerActivityDate=v; switchOfficerTab('submissions');
+        }
+        function renderProfessorActivityCard(level){
+            const today=getLocalDateISO();
+            const date=isValidAttendanceDate(state.officerActivityDate||'')&&state.officerActivityDate<=today?state.officerActivityDate:today;
+            const rows=getProfessorDayActivityRows(level,date);
+            const t=ms=>ms?new Date(ms).toLocaleTimeString('ar-IQ',{timeZone:'Asia/Baghdad',hour:'2-digit',minute:'2-digit'}):'—';
+            const label={done:'✅ أكمل الغيابات',slack:'⚠️ دخل ولم يكمل',absent:'❌ لم يدخل ولم يكمل',future:'⏳ محاضراته لم تبدأ بعد'};
+            const color={done:'#dcfce7',slack:'#fef3c7',absent:'#fee2e2',future:'#f1f5f9'};
+            const cnt=k=>rows.filter(r=>r.code===k).length;
+            let html=`<div class="card"><div class="flex-between"><div><h4 style="margin:0;">👀 دخول الأساتذة وإكمال الغيابات</h4><small>لكل أستاذ له محاضرات في التاريخ المختار: هل دخل النظام، وكم محاضرة أرسل غياباتها. يبدأ تسجيل الدخول من تحديث V45.69.</small></div>
+                <div><label style="font-size:11px;margin:0;">التاريخ</label><input type="date" value="${escapeHtml(date)}" max="${escapeHtml(today)}" onchange="changeOfficerActivityDate(this.value)" style="width:150px;"></div></div>
+                <div class="status-count-grid" style="margin-top:8px;"><div class="status-count-card" style="background:${color.done}"><strong>${cnt('done')}</strong>أكمل</div><div class="status-count-card" style="background:${color.slack}"><strong>${cnt('slack')}</strong>دخل ولم يكمل</div><div class="status-count-card" style="background:${color.absent}"><strong>${cnt('absent')}</strong>لم يدخل</div><div class="status-count-card" style="background:${color.future}"><strong>${cnt('future')}</strong>لم تبدأ محاضراته</div></div>`;
+            if(!rows.length){html+='<p style="text-align:center;color:#64748b;">لا توجد محاضرات منشورة لأساتذة هذه المرحلة في هذا التاريخ.</p></div>';return html;}
+            html+='<div class="report-table-wrapper"><table class="report-table"><thead><tr><th>#</th><th>الأستاذ</th><th>محاضرات اليوم</th><th>المرسلة</th><th>أول دخول</th><th>آخر دخول</th><th>الحالة</th></tr></thead><tbody>';
+            rows.forEach((r,i)=>{
+                const lect=r.lectures.map(l=>`${escapeHtml(l.sub.name)} (${escapeHtml(l.group)} ${escapeHtml(l.time)})${!l.started?' ⏳':l.submitted?' ✅':' ❌'}`).join('<br>');
+                html+=`<tr style="background:${color[r.code]}"><td>${i+1}</td><td><b>${escapeHtml(r.prof.name||'')}</b></td><td style="font-size:10px;text-align:right;">${lect}</td><td>${r.done} / ${r.due}</td><td>${t(r.act?.firstAt)}</td><td>${t(r.act?.lastAt)}</td><td><b>${label[r.code]}</b></td></tr>`;
+            });
+            return html+'</tbody></table></div></div>';
+        }
         function renderOfficerSubmissions(level, container) {
             const subjects=state.subjects.filter(s=>Number(s.level)===Number(level) && s.timetableActive!==false).sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ar'));
             if(!subjects.length){container.innerHTML='<div class="card"><p>لا توجد مواد في هذه المرحلة.</p></div>';return;}
@@ -10631,7 +10722,9 @@
             rows.forEach((r,i)=>{const studentCount=state.students.filter(st=>studentMatchesSubject(st,r.sub)).length;const last=r.st.latest;html+=`<tr><td>${i+1}</td><td>${escapeHtml(r.sub.name)}</td><td>${escapeHtml(r.sub.groupType||'')}</td><td>${escapeHtml(r.prof?.name||'غير معين')}</td><td>${studentCount}</td><td>${escapeHtml(submissionConfirmedAt(last))}</td><td>${escapeHtml(submissionWhatsAppLastOpenedAt(last))}</td><td>${escapeHtml(submissionCloudDisplay(r.sub,last))}</td><td><span class="submission-state ${r.st.cls}">${escapeHtml(r.st.label)}</span></td><td>${last?.whatsappPreparedAt?'📱 واتساب جُهز — الإرسال اليدوي مطلوب':(last?.whatsappNumberConfigured===false?'⚠️ لا يوجد رقم':'—')}</td><td>${getScheduleLink()?(r.tt?'✅ مطابق':'⚠️ غير مطابق'):'غير مربوط'}</td></tr>`;});
             html+='</tbody></table></div></div>';
             const link=getScheduleLink(); if(link){const a=link.analysis||{};html+=`<div class="card integration-card"><h4>🔗 نتيجة ربط الجدول الأسبوعي</h4><p style="font-size:12px;">الأساتذة المطابقون: <strong>${a.matchedProfessors||0}/${a.teacherTotal||0}</strong> — المواد المطابقة: <strong>${a.matchedSubjects||0}/${a.subjectTotal||0}</strong></p>${(a.unmatchedProfessors||[]).length?`<small>أساتذة غير مطابقين: ${escapeHtml(a.unmatchedProfessors.slice(0,8).join('، '))}</small>`:''}</div>`;}
-            container.innerHTML=html;
+            let activityHtml='';
+            try{ activityHtml=renderProfessorActivityCard(level); }catch(e){ console.warn(e); }
+            container.innerHTML=activityHtml+html;
         }
 
         function exportSubmissionTrackingExcel() {
