@@ -1673,7 +1673,7 @@
         const INITIAL_CLOUD_READ_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
         let attendanceReadScope = null;
-        const APP_VERSION = '45.69.0-login-tracking-stage1-cloudflare';
+        const APP_VERSION = '45.70.0-lighter-activity-stage1-cloudflare';
         window.getAttendanceBuildVersion = () => APP_VERSION;
         const inFlightFirebaseChanges = new Map();
         const SCHEMA_VERSION = 15;
@@ -4609,8 +4609,11 @@
         });
 
         // V45.69: سجل دخول الأساتذة (اليوم ووقت أول وآخر دخول) لمتابعة الإرسال لدى رئيس القسم ومسؤول الغيابات.
-        // سجل صغير واحد لكل أستاذ في الإعدادات، يُحدَّث مرة كل 30 دقيقة على الأكثر، ويحفظ آخر 45 يوماً.
-        const PROFESSOR_ACTIVITY_MIN_GAP_MS = 30 * 60 * 1000;
+        // سجل صغير واحد لكل أستاذ في الإعدادات، يُحدَّث مرة كل ساعتين على الأكثر، ويحفظ آخر 30 يوماً.
+        // V45.70: الدخول المتكرر خلال 10 دقائق لا يُكتب من جديد، لتقليل التحميل على الأجهزة الأخرى.
+        const PROFESSOR_ACTIVITY_MIN_GAP_MS = 2 * 60 * 60 * 1000;
+        const PROFESSOR_ACTIVITY_LOGIN_GAP_MS = 10 * 60 * 1000;
+        const PROFESSOR_ACTIVITY_KEEP_DAYS = 30;
         function professorActivityId(professorId){ return 'professorActivity__'+String(professorId||'').replace(/[^A-Za-z0-9_-]/g,'_'); }
         function recordProfessorActivity(kind){
             try{
@@ -4621,9 +4624,9 @@
                 const now=serverNow(), today=getLocalDateISO();
                 const days={...(existing?.days||{})};
                 const day=days[today]?{...days[today]}:null;
-                if(day && kind!=='login' && now-Number(day.lastAt||0)<PROFESSOR_ACTIVITY_MIN_GAP_MS)return;
+                if(day && now-Number(day.lastAt||0)<(kind==='login'?PROFESSOR_ACTIVITY_LOGIN_GAP_MS:PROFESSOR_ACTIVITY_MIN_GAP_MS))return;
                 days[today]={firstAt:Number(day?.firstAt)||now,lastAt:now,count:(Number(day?.count)||0)+1};
-                Object.keys(days).sort().slice(0,-45).forEach(k=>delete days[k]);
+                Object.keys(days).sort().slice(0,-PROFESSOR_ACTIVITY_KEEP_DAYS).forEach(k=>delete days[k]);
                 const rec={...(existing||{}),id,kind:'professorActivity',professorId:pid,professorName:sanitizeText(state.currentUser.name||'',150),
                     lastSeenAt:now,days,updatedAt:now};
                 if(kind==='login')rec.lastLoginAt=now;
